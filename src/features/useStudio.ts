@@ -36,18 +36,18 @@ export function useProject() {
     })
   }, [])
 
-  function undo() {
+  const undo = useCallback(() => {
     setHistory(history => {
       const current = history.past.at(-1)
       return current ? { past: history.past.slice(0, -1), current, future: [history.current, ...history.future] } : history
     })
-  }
-  function redo() {
+  }, [])
+  const redo = useCallback(() => {
     setHistory(history => {
       const current = history.future[0]
       return current ? { past: [...history.past, history.current], current, future: history.future.slice(1) } : history
     })
-  }
+  }, [])
   return { ...history, update, undo, redo, issue }
 }
 

@@ -7,6 +7,7 @@ import type { RoutePlan } from '../engine/routing'
 import { deviceColor } from './catalog'
 import type { SimulationEvent } from '../engine/simulation'
 import { downloadFile, filename } from './exportDiagram'
+import { ContextHelp } from './ContextHelp'
 import { sequenceDiagram } from './sequence'
 import { deviceIcons, directionLabels } from './Topology'
 
@@ -151,7 +152,7 @@ export function RequestEditor({ project, route, events, onFocusRoute, patch }: {
   const delivered = events.filter(event => event.kind === 'receive')
   const failure = events.find(event => ['error', 'drop', 'timeout'].includes(event.kind))
   return <section className="form-section">
-    <h3>요청 생성기</h3>
+    <div className="section-title"><h3>요청 생성기</h3><ContextHelp topic="request" /></div>
     <Field name="출발 장비"><select value={request.from} onChange={event => patch({ from: event.target.value })}>
       <option value="">선택</option>{devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}
     </select></Field>

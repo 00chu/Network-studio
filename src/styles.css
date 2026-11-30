@@ -333,3 +333,46 @@ small { font-size: 11px; color: var(--muted); }
 .request-route button { justify-self: start; font-size: 11px; }
 .canvas-tools .icon-button { touch-action: manipulation; }
 .canvas-tools .icon-button svg { pointer-events: none; }
+
+.device-node[data-endpoint="source"] { --endpoint-color: #8ad6ff; }
+.device-node[data-endpoint="target"] { --endpoint-color: #ffc47d; }
+.device-node[data-endpoint] { outline: 2px solid var(--endpoint-color); outline-offset: 2px; }
+.endpoint-label {
+  position: absolute;
+  inset: -11px 8px auto auto;
+  padding: 0 5px;
+  border: 1px solid var(--endpoint-color);
+  border-radius: 3px;
+  background: var(--canvas);
+  color: var(--endpoint-color);
+  font-size: 10px;
+  pointer-events: none;
+}
+.context-help-button { color: var(--accent); flex: 0 0 auto; }
+.help-dialog {
+  width: min(520px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+}
+.help-dialog::backdrop { background: #0009; }
+.help-dialog-heading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-block-end: 1px solid var(--line);
+}
+.help-dialog-heading h2 { font-size: 16px; }
+.help-dialog ol { margin: 16px; padding-inline-start: 20px; }
+.help-dialog li + li { margin-block-start: 12px; }
+.help-dialog p { margin-block-start: 4px; color: var(--muted); }
+@media (pointer: coarse) {
+  .context-help-button { width: 44px; min-height: 44px; }
+  .help-dialog-heading button { min-height: 44px; }
+}

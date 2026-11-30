@@ -11,6 +11,7 @@ import type { Device, Link, Project } from '../engine/model'
 import { blankProject, exampleProject, makeDevice, makeLink, parseProject } from '../engine/project'
 import { Analysis, DeviceInspector, LinkInspector, RequestEditor } from './Panels'
 import { applySelection, Topology } from './Topology'
+import { ContextHelp } from './ContextHelp'
 import { Library } from './Library'
 import { planRoute } from '../engine/routing'
 import type { Selection } from './Topology'
@@ -93,6 +94,7 @@ function Workspace() {
   const [showRequest, setShowRequest] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [origin, setOrigin] = useState('')
+  const [lastLinkId, setLastLinkId] = useState<string>()
   const [grid, setGrid] = useState(true)
   const [showMap, setShowMap] = useState(() => window.matchMedia('(min-width: 691px)').matches)
   const [notice, setNotice] = useState('')
@@ -102,6 +104,8 @@ function Workspace() {
   const primary = selected.length === 1 ? selected[0] : undefined
   const device = primary?.type === 'device' ? project.devices.find(item => item.id === primary.id) : undefined
   const edge = primary?.type === 'link' ? project.links.find(item => item.id === primary.id) : undefined
+  const lastLink = project.links.find(link => link.id === lastLinkId)
+  const connectionEndpoints = origin ? { source: origin } : lastLink
   const active = ['실행 중', '일시정지'].includes(simulation.status)
   const route = useMemo(() => planRoute(project), [project])
   const plannedEdges = new Set(showRequest && route.ok ? route.hops.map(hop => hop.link.id) : [])
@@ -110,7 +114,7 @@ function Workspace() {
   useEffect(() => {
     const sync = () => setNativeFullscreen(document.fullscreenElement === workspace.current)
     const exit = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') setExpanded(false)
+      if (event.key === 'Escape' && !document.querySelector('.help-dialog[open]')) setExpanded(false)
     }
     document.addEventListener('fullscreenchange', sync)
     document.addEventListener('keydown', exit)
@@ -119,6 +123,21 @@ function Workspace() {
       document.removeEventListener('keydown', exit)
     }
   }, [])
+
+  useEffect(() => {
+    function handleHistoryShortcut(event: globalThis.KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey) ||
+        event.altKey || event.key.toLowerCase() !== 'z') return
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, dialog[open]')) return
+      if (event.target instanceof HTMLElement && event.target.isContentEditable) return
+      event.preventDefault()
+      if (event.shiftKey) redo()
+      else undo()
+    }
+
+    document.addEventListener('keydown', handleHistoryShortcut)
+    return () => document.removeEventListener('keydown', handleHistoryShortcut)
+  }, [undo, redo])
 
   async function toggleFullscreen() {
     if (nativeFullscreen) { await document.exitFullscreen(); return }
@@ -145,6 +164,7 @@ function Workspace() {
     setBoxSelect(false)
     setOrigin('')
     setNotice('')
+    setLastLinkId(undefined)
     setGeneration(value => value + 1)
   }
 
@@ -171,11 +191,11 @@ function Workspace() {
   }
 
   function connect(source: string, target: string) {
-    if (project.links.length >= 800) { setNotice('연결은 800개까지 만들 수 있습니다.'); return }
     const existing = project.links.find(link => link.source === source && link.target === target)
-    if (existing) { setSelection([{ type: 'link', id: existing.id }]); return }
-    const link = makeLink(source, target)
-    update(current => ({ ...current, links: [...current.links, link] }))
+    if (!existing && project.links.length >= 800) { setNotice('연결은 800개까지 만들 수 있습니다.'); return }
+    const link = existing ?? makeLink(source, target)
+    if (!existing) update(current => ({ ...current, links: [...current.links, link] }))
+    setLastLinkId(link.id)
     setSelection([{ type: 'link', id: link.id }])
     setShowRequest(false)
   }
@@ -384,7 +404,7 @@ function Workspace() {
           onKeyDownCapture={onCanvasKey} onPointerDownCapture={event => {
             if (!(event.target as HTMLElement).closest('button, input, select, textarea')) canvas.current?.focus({ preventScroll: true })
           }}>
-          <Topology key={generation} project={project} selection={selected} boxSelect={boxSelect} plannedEdges={plannedEdges}
+          <Topology key={generation} project={project} selection={selected} connectionEndpoints={connectionEndpoints} boxSelect={boxSelect} plannedEdges={plannedEdges}
             traveledEdges={traveledEdges} pulse={simulation.pulse} pulseDuration={420 / simulation.speed} tapConnect={connecting} onSelect={select}
             onSelectionChange={(type, changes) => {
               setSelection(current => applySelection(current, type, changes))
@@ -416,7 +436,7 @@ function Workspace() {
         <ResizeHandle axis="x" reverse title="속성 패널 너비" value={dimensions.inspector} min={240} max={420} onChange={inspector => setDimensions(value => ({ ...value, inspector }))} />
       </aside>
       <section className="analysis panel" data-closed={!!closed.analysis} aria-label="시뮬레이션 분석">
-        <div className="panel-heading analysis-heading"><ListBulletsIcon size={16} /><h2>시뮬레이션 분석</h2><IconButton title="분석 패널 접기" onClick={() => panel('analysis')}><CaretDownIcon size={16} /></IconButton></div>
+        <div className="panel-heading analysis-heading"><ListBulletsIcon size={16} /><h2>시뮬레이션 분석</h2><ContextHelp topic="analysis" /><IconButton title="분석 패널 접기" onClick={() => panel('analysis')}><CaretDownIcon size={16} /></IconButton></div>
         <Analysis events={simulation.events} project={project} runtime={simulation.runtime} />
         <ResizeHandle axis="y" reverse title="분석 패널 높이" value={dimensions.analysis} min={137} max={460} onChange={analysis => setDimensions(value => ({ ...value, analysis }))} />
       </section>

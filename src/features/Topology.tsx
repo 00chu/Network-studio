@@ -16,7 +16,8 @@ export const deviceIcons = {
   app: StackIcon, database: DatabaseIcon, cache: HardDriveIcon, broker: PlugsConnectedIcon, service: CellTowerIcon, custom: BracketsCurlyIcon,
 }
 
-type StudioNode = Node<Device, 'device'>
+type Endpoint = 'source' | 'target'
+type StudioNode = Node<Device & { endpoint?: Endpoint }, 'device'>
 type StudioEdge = Edge<{ pulse?: SimulationEvent; duration: number }, 'signal'>
 export type Selection = { type: 'device' | 'link'; id: string }
 type SelectionChange = { id: string; selected: boolean }
@@ -33,7 +34,9 @@ export function applySelection(current: Selection[], type: Selection['type'], ch
 
 function DeviceNode({ data, selected }: NodeProps<StudioNode>) {
   const Icon = deviceIcons[data.kind]
-  return <div className={`device-node ${selected ? 'selected' : ''}`} style={{ '--device-color': deviceColor(data.kind) } as CSSProperties}>
+  const { endpoint } = data
+  return <div className={`device-node ${selected ? 'selected' : ''}`} data-endpoint={endpoint} style={{ '--device-color': deviceColor(data.kind) } as CSSProperties}>
+    {endpoint && <span className="endpoint-label">{endpoint === 'source' ? '출발' : '목적지'}</span>}
     <Handle type="target" position={Position.Left} />
     <Handle type="target" id="top" position={Position.Top} />
     <Icon size={20} className="device-glyph" />
@@ -63,6 +66,7 @@ const edgeTypes = { signal: SignalEdge }
 type Props = {
   project: Project
   selection: Selection[]
+  connectionEndpoints?: { source: string; target?: string }
   boxSelect: boolean
   plannedEdges: ReadonlySet<string>
   traveledEdges: ReadonlySet<string>
@@ -78,14 +82,17 @@ type Props = {
   grid: boolean
 }
 
-export function Topology({ project, selection, boxSelect, plannedEdges, traveledEdges, pulse, pulseDuration, tapConnect, onSelect, onSelectionChange, onConnect, onMove, onAdd, showMap, grid }: Props) {
+export function Topology({ project, selection, connectionEndpoints, boxSelect, plannedEdges, traveledEdges, pulse, pulseDuration, tapConnect, onSelect, onSelectionChange, onConnect, onMove, onAdd, showMap, grid }: Props) {
   const flow = useReactFlow<StudioNode, StudioEdge>()
   const positions = useRef(new Map<string, XYPosition>())
   const devices = useMemo(() => new Map(project.devices.map(device => [device.id, device])), [project.devices])
   const selectedDevices = new Set(selection.filter(item => item.type === 'device').map(item => item.id))
   const selectedLinks = new Set(selection.filter(item => item.type === 'link').map(item => item.id))
   const nodes: StudioNode[] = project.devices.map(device => ({
-    id: device.id, type: 'device', data: device, position: positions.current.get(device.id) ?? { x: device.x, y: device.y },
+    id: device.id, type: 'device', data: {
+      ...device,
+      endpoint: connectionEndpoints?.source === device.id ? 'source' : connectionEndpoints?.target === device.id ? 'target' : undefined,
+    }, position: positions.current.get(device.id) ?? { x: device.x, y: device.y },
     selected: selectedDevices.has(device.id),
     width: nodeWidth, height: nodeHeight, ariaLabel: device.name,
   }))
