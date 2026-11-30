@@ -1,4 +1,6 @@
 import type { Device, Format, Link, Project, Rule } from './model'
+import { maxHops, permits, planRoute } from './routing'
+import type { Hop } from './routing'
 
 type EventKind = 'send' | 'receive' | 'rule' | 'reply' | 'drop' | 'error' | 'timeout'
 export interface SimulationEvent {
@@ -15,8 +17,7 @@ export interface SimulationEvent {
   response?: boolean
 }
 
-interface Hop { link: Link; from: string; to: string }
-interface Message { body: string; path: Hop[]; response: boolean }
+interface Message { body: string; path: Hop[]; remaining: Hop[]; response: boolean }
 interface Task { at: number; run: () => void }
 
 function decode(body: string, format: Format): unknown {
@@ -56,7 +57,13 @@ export class Simulation {
     for (const device of this.project.devices) this.state[device.id] = device.initialState
     const { from, to, body, timeout } = this.project.request
     this.schedule(0, () => {
-      this.awaitingReply = this.send({ body, path: [], response: false }, from, to)?.pattern === 'request-response'
+      const plan = planRoute(this.project)
+      if (!plan.ok) {
+        this.emit('error', from, to, body, plan.reason)
+        return
+      }
+      const [first, ...remaining] = plan.hops
+      this.awaitingReply = this.send({ body, path: [], remaining, response: false }, from, first.to, first.link)?.pattern === 'request-response'
       if (this.awaitingReply) this.schedule(timeout, () => {
         this.awaitingReply = false
         this.tasks.length = 0
@@ -89,18 +96,17 @@ export class Simulation {
     this.events.push({ id: this.events.length + 1, trace: 'TRACE-001', at: this.clock, kind, from, to, body, detail, edge: link?.id, protocol: link?.protocol, response })
   }
 
-  private send(message: Message, from: string, to: string, returnHop?: Hop): Link | undefined {
+  private send(message: Message, from: string, to: string, selectedLink?: Link): Link | undefined {
     const { body, path, response } = message
     const source = this.devices.get(from)
     const target = this.devices.get(to)
     const fail = (reason: string, link?: Link) => this.emit('error', from, to, body, reason, link, response)
     if (!source || !target || from === to) { fail('유효한 출발·목적지 장비를 선택하세요.'); return }
     if (!source.enabled || !target.enabled) { fail('출발 또는 목적지 장비가 비활성 상태입니다.'); return }
-    if (path.length >= 24 && !response) { fail('최대 전달 홉을 초과했습니다.'); return }
+    if (path.length >= maxHops && !response) { fail('최대 전달 홉을 초과했습니다.'); return }
     const candidates = this.project.links.filter(link =>
       (link.source === from && link.target === to) || (link.target === from && link.source === to))
-    const link = returnHop?.link ?? candidates.find(link => link.type === 'logical' && link.enabled &&
-      (link.direction === 'both' || (link.source === from ? link.direction === 'forward' : link.direction === 'reverse')))
+    const link = selectedLink ?? candidates.find(link => permits(link, from))
     if (!link) {
       fail(candidates.length ? '연결의 방향, 유형 또는 활성화 설정이 전송을 허용하지 않습니다.' : '두 장비 사이에 직접 연결이 없습니다.')
       return
@@ -120,7 +126,7 @@ export class Simulation {
         }
         return
       }
-      this.schedule(target.delay, () => this.process(target, link, { body, path: nextPath, response }))
+      this.schedule(target.delay, () => this.process(target, link, { ...message, path: nextPath }))
     })
     return link
   }
@@ -133,7 +139,7 @@ export class Simulation {
       this.emit('error', to, from, body, '요청·응답 연결에서만 응답을 전송할 수 있습니다.', link, true)
       return
     }
-    this.send({ body, path: path.slice(0, -1), response: true }, to, from, hop)
+    this.send({ body, path: path.slice(0, -1), remaining: [], response: true }, to, from, link)
   }
 
   private process(device: Device, link: Link, message: Message, start = 0) {
@@ -150,10 +156,25 @@ export class Simulation {
           case 'state':
             this.state[device.id] = decode(rule.value, 'JSON')
             break
-          case 'forward':
-            this.send({ ...message, body }, device.id, rule.value.trim())
+          case 'forward': {
+            const peer = rule.value.trim()
+            const [next, ...remaining] = message.remaining
+            if (next?.to === peer) {
+              this.send({ ...message, body, remaining }, device.id, peer, next.link)
+              return
+            }
+            const destination = message.remaining.at(-1)?.to
+            if (destination && peer !== destination) {
+              const reroute = planRoute(this.project, peer, destination)
+              if (!reroute.ok) throw new Error('전달 규칙을 적용한 뒤 목적지에 도달할 수 없습니다.')
+              this.send({ ...message, body, remaining: reroute.hops }, device.id, peer)
+            } else {
+              this.send({ ...message, body, remaining: [] }, device.id, peer)
+            }
             return
+          }
           case 'respond':
+            if (message.remaining.length) throw new Error('중간 장비의 응답으로 목적지에 도달하지 못했습니다.')
             this.answer(rule.value || body, message.path)
             return
           case 'drop':
@@ -171,6 +192,8 @@ export class Simulation {
         }
         this.emit('rule', device.id, device.id, body, rule.action === 'log' ? rule.value : rule.action, link)
       }
+      const [next, ...remaining] = message.remaining
+      if (next) this.send({ ...message, body, remaining }, device.id, next.to, next.link)
     } catch (error) {
       this.emit('error', device.id, device.id, body, (error as Error).message, link)
     }

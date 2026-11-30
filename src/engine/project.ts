@@ -1,20 +1,20 @@
 import { projectSchema } from './model'
 import type { Device, Link, Project } from './model'
 
-export const categories = [
-  ['클라이언트', [['PC', 'host'], ['Browser', 'host'], ['Mobile', 'host'], ['API Client', 'host']]],
-  ['네트워크', [['Hub', 'switch'], ['L2 Switch', 'switch'], ['Router', 'router'], ['Firewall', 'firewall'], ['Load Balancer', 'router']]],
-  ['애플리케이션', [['Nginx', 'web'], ['Web Server', 'web'], ['Spring Boot', 'app'], ['Node.js', 'app']]],
-  ['데이터 · 서비스', [['PostgreSQL', 'database'], ['MariaDB', 'database'], ['Redis', 'cache'], ['Kafka', 'broker'], ['DNS Server', 'service']]],
-] as const satisfies ReadonlyArray<readonly [string, ReadonlyArray<readonly [string, Device['kind']]>]>
-
 const defaultPorts: Partial<Record<Device['kind'], [string, number, 'TCP' | 'UDP']>> = {
   web: ['HTTP', 80, 'TCP'], app: ['HTTP', 8080, 'TCP'], database: ['SQL', 5432, 'TCP'],
   cache: ['Cache', 6379, 'TCP'], broker: ['Broker', 9092, 'TCP'], service: ['DNS', 53, 'UDP'],
 }
 
+const modelPorts = new Map<string, [string, number, 'TCP' | 'UDP']>([
+  ['database:MySQL', ['SQL', 3306, 'TCP']], ['database:MariaDB', ['SQL', 3306, 'TCP']], ['database:Oracle Database', ['SQL', 1521, 'TCP']],
+  ['database:SQL Server', ['SQL', 1433, 'TCP']], ['database:MongoDB', ['MongoDB', 27017, 'TCP']],
+  ['broker:RabbitMQ', ['AMQP', 5672, 'TCP']], ['broker:Mosquitto', ['MQTT', 1883, 'TCP']], ['cache:Memcached', ['Cache', 11211, 'TCP']],
+  ['service:NTP Server', ['NTP', 123, 'UDP']], ['service:DHCP Server', ['DHCP', 67, 'UDP']],
+])
+
 export function makeDevice(model: string, kind: Device['kind'], x: number, y: number, id = crypto.randomUUID() as string): Device {
-  const port = model === 'MariaDB' ? ['SQL', 3306, 'TCP'] as const : defaultPorts[kind]
+  const port = modelPorts.get(`${kind}:${model}`) ?? defaultPorts[kind]
   return {
     id, model, kind, name: model, x, y, ip: '', mac: '', enabled: true,
     delay: kind === 'database' ? 8 : 2, initialState: {}, rules: [],
@@ -58,7 +58,7 @@ export function exampleProject(): Project {
   return {
     ...blankProject(), name: '웹 서비스 아키텍처', devices,
     links: [makeLink('client', 'proxy', 'http-in'), makeLink('proxy', 'app', 'http-upstream'), databaseLink, cacheLink],
-    request: { from: 'client', to: 'proxy', body: '{\n  "method": "GET",\n  "path": "/health"\n}', timeout: 500 },
+    request: { from: 'client', to: 'app', body: '{\n  "method": "GET",\n  "path": "/health"\n}', timeout: 500 },
   }
 }
 

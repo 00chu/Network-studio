@@ -1,44 +1,14 @@
 import { useState } from 'react'
-import type { ReactNode } from 'react'
-import { CaretDownIcon, CodeIcon, ListBulletsIcon, MagnifyingGlassIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react'
+import type { CSSProperties, ReactNode } from 'react'
+import { CaretDownIcon, CodeIcon, ListBulletsIcon, PlusIcon, TrashIcon } from '@phosphor-icons/react'
 import { actions, directions, formats, patterns, protocols } from '../engine/model'
 import type { Device, Link, Project, Rule } from '../engine/model'
-import { categories } from '../engine/project'
+import type { RoutePlan } from '../engine/routing'
+import { deviceColor } from './catalog'
 import type { SimulationEvent } from '../engine/simulation'
 import { downloadFile, filename } from './exportDiagram'
 import { sequenceDiagram } from './sequence'
 import { deviceIcons, directionLabels } from './Topology'
-
-export function Library({ add }: { add: (model: string, kind: Device['kind']) => void }) {
-  const [search, setSearch] = useState('')
-  const query = search.trim().toLowerCase()
-  return <>
-    <div className="library-search">
-      <MagnifyingGlassIcon size={15} />
-      <input type="search" aria-label="장비 검색" placeholder="장비 검색…" value={search} onChange={event => setSearch(event.target.value)} />
-    </div>
-    <div className="library-content">
-      {categories.map(([category, models]) => {
-        const visible = models.filter(([name]) => name.toLowerCase().includes(query) || category.includes(query))
-        return visible.length > 0 && <details key={category} open>
-          <summary><CaretDownIcon size={12} />{category}</summary>
-          {visible.map(([name, kind]) => {
-            const Icon = deviceIcons[kind]
-            return <button key={name} className="library-item" draggable
-              onDragStart={event => {
-                event.dataTransfer.setData('application/network-studio', name)
-                event.dataTransfer.setData('application/network-kind', kind)
-                event.dataTransfer.effectAllowed = 'copy'
-              }} onClick={() => add(name, kind)}>
-              <Icon size={16} /><span>{name}</span><PlusIcon className="item-add" size={13} />
-            </button>
-          })}
-        </details>
-      })}
-    </div>
-    <button className="custom-add" onClick={() => add('사용자 정의 장비', 'custom')}><PlusIcon size={16} /> 사용자 정의 장비</button>
-  </>
-}
 
 export function Field({ name, children }: { name: string; children: ReactNode }) {
   return <label className="field"><span>{name}</span>{children}</label>
@@ -106,7 +76,7 @@ export function DeviceInspector({ device, devices, update, duplicate, remove }: 
   const [stateText, setStateText] = useState(() => JSON.stringify(device.initialState, null, 2))
   const [error, setError] = useState('')
   return <>
-    <div className="inspector-identity"><span className="identity-icon"><Icon size={23} /></span><div><strong>{device.name}</strong><small>{device.model} <span className="identity-dot">·</span> {device.enabled ? '활성' : '비활성'}</small></div></div>
+    <div className="inspector-identity"><span className="identity-icon" style={{ '--device-color': deviceColor(device.kind) } as CSSProperties}><Icon size={23} /></span><div><strong>{device.name}</strong><small>{device.model} <span className="identity-dot">·</span> {device.enabled ? '활성' : '비활성'}</small></div></div>
     <section className="form-section">
       <h3>기본 정보</h3>
       <Field name="장비 이름"><input maxLength={100} value={device.name} onChange={event => update({ name: event.target.value })} /></Field>
@@ -172,8 +142,14 @@ export function LinkInspector({ link, devices, update, remove }: {
   </section>
 }
 
-export function RequestEditor({ project, patch }: { project: Project; patch: (patch: Partial<Project['request']>) => void }) {
+export function RequestEditor({ project, route, events, onFocusRoute, patch }: {
+  project: Project; route: RoutePlan; events: SimulationEvent[]; onFocusRoute: () => void;
+  patch: (patch: Partial<Project['request']>) => void
+}) {
   const { request, devices } = project
+  const name = (id: string) => devices.find(device => device.id === id)?.name ?? id
+  const delivered = events.filter(event => event.kind === 'receive')
+  const failure = events.find(event => ['error', 'drop', 'timeout'].includes(event.kind))
   return <section className="form-section">
     <h3>요청 생성기</h3>
     <Field name="출발 장비"><select value={request.from} onChange={event => patch({ from: event.target.value })}>
@@ -182,6 +158,27 @@ export function RequestEditor({ project, patch }: { project: Project; patch: (pa
     <Field name="목적지 장비"><select value={request.to} onChange={event => patch({ to: event.target.value })}>
       <option value="">선택</option>{devices.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}
     </select></Field>
+    <div className="request-route">
+      <div className="section-title">
+        <h3>예상 경로</h3>
+        <button className="swap-endpoints" disabled={!request.from || !request.to || request.from === request.to}
+          onClick={() => patch({ from: request.to, to: request.from })}>출발·목적지 교환</button>
+      </div>
+      {route.ok ? <>
+        <ol aria-label="예상 경로">
+          {route.hops.map(hop => <li key={hop.link.id}><span>{name(hop.from)} → {name(hop.to)}</span><small className="mono">{hop.link.protocol} · {hop.link.latency} ms</small></li>)}
+        </ol>
+        <button onClick={onFocusRoute}>캔버스에서 경로 보기</button>
+      </> : <p className={request.from && request.to ? 'error' : 'muted'}>{route.reason}</p>}
+    </div>
+    {events.length > 0 && <div className="request-route">
+      <h3>최근 실행에서 수신한 경로</h3>
+      {delivered.length > 0 ? <ol aria-label="실제 경로">{delivered.map(event =>
+        <li key={event.id}><span>{name(event.from)} → {name(event.to)}</span>
+          <small className="mono">{event.response ? '응답' : '요청'} · {event.at} ms</small></li>)}</ol>
+        : <p className="muted">아직 수신한 메시지가 없습니다.</p>}
+      {failure && <p className="error">{failure.detail}</p>}
+    </div>}
     <Field name="메시지 본문"><textarea rows={8} className="mono" maxLength={64000} value={request.body} onChange={event => patch({ body: event.target.value })} /></Field>
     <Field name="응답 제한 시간 (ms)"><input type="number" min="0" max="60000" value={request.timeout} onChange={event => patch({ timeout: Math.max(0, Math.min(60000, +event.target.value)) })} /></Field>
     <p className="muted">프로토콜과 데이터 형식은 연결에서 설정합니다.</p>

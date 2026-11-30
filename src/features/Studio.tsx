@@ -1,16 +1,18 @@
-import { useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactNode } from 'react'
 import { ReactFlowProvider, useReactFlow } from '@xyflow/react'
 import type { XYPosition } from '@xyflow/react'
 import { ArrowClockwiseIcon, ArrowCounterClockwiseIcon, ArrowsOutSimpleIcon, CaretDownIcon, QuestionIcon, CrosshairIcon,
   DownloadSimpleIcon, FolderOpenIcon, GraphIcon, GridFourIcon, LinkSimpleIcon, ListBulletsIcon, MapTrifoldIcon, PackageIcon,
-  PauseIcon, PlayIcon, PlusIcon, SidebarSimpleIcon, SkipForwardIcon, SlidersHorizontalIcon, SquareIcon, TerminalWindowIcon,
+  CornersInIcon, CornersOutIcon, PauseIcon, PlayIcon, PlusIcon, SelectionIcon, TrashIcon, SidebarSimpleIcon, SkipForwardIcon, SlidersHorizontalIcon, SquareIcon, TerminalWindowIcon,
   WarningCircleIcon, XIcon } from '@phosphor-icons/react'
 import { Link as PageLink } from 'react-router-dom'
 import type { Device, Link, Project } from '../engine/model'
 import { blankProject, exampleProject, makeDevice, makeLink, parseProject } from '../engine/project'
-import { Analysis, DeviceInspector, Library, LinkInspector, RequestEditor } from './Panels'
-import { Topology } from './Topology'
+import { Analysis, DeviceInspector, LinkInspector, RequestEditor } from './Panels'
+import { applySelection, Topology } from './Topology'
+import { Library } from './Library'
+import { planRoute } from '../engine/routing'
 import type { Selection } from './Topology'
 import { downloadFile, exportDiagram, filename } from './exportDiagram'
 import { useProject, useSimulation } from './useStudio'
@@ -27,6 +29,26 @@ function IconButton({ title, onClick, children, disabled, pressed }: {
   title: string; onClick: () => void; children: ReactNode; disabled?: boolean; pressed?: boolean
 }) {
   return <button className="icon-button" type="button" title={title} aria-label={title} aria-pressed={pressed} onClick={onClick} disabled={disabled}>{children}</button>
+}
+
+function DeleteSelectionButton({ disabled, onDelete }: { disabled: boolean; onDelete: () => void }) {
+  const touchStart = useRef<XYPosition | null>(null)
+  return <button className="icon-button" type="button" title="선택 항목 삭제" aria-label="선택 항목 삭제" disabled={disabled}
+    onClick={onDelete}
+    onPointerDown={event => {
+      touchStart.current = event.isPrimary && event.pointerType === 'touch' ? { x: event.clientX, y: event.clientY } : null
+    }}
+    onPointerCancel={() => { touchStart.current = null }}
+    onPointerUp={event => {
+      const start = touchStart.current
+      touchStart.current = null
+      if (!start || !event.isPrimary || event.pointerType !== 'touch') return
+      const { clientX, clientY } = event
+      if (Math.hypot(clientX - start.x, clientY - start.y) > 10 ||
+        !event.currentTarget.contains(document.elementFromPoint(clientX, clientY))) return
+      // Chromium can suppress the synthetic click after a canvas touch-selection gesture.
+      onDelete()
+    }}><TrashIcon size={16} /></button>
 }
 
 function ResizeHandle({ axis, value, min, max, onChange, title, reverse = false }: {
@@ -60,7 +82,11 @@ function Workspace() {
   const flow = useReactFlow()
   const file = useRef<HTMLInputElement>(null)
   const canvas = useRef<HTMLDivElement>(null)
-  const [selection, setSelection] = useState<Selection | undefined>(project.devices[1] ? { type: 'device', id: project.devices[1].id } : undefined)
+  const workspace = useRef<HTMLDivElement>(null)
+  const [selection, setSelection] = useState<Selection[]>(project.devices[1] ? [{ type: 'device', id: project.devices[1].id }] : [])
+  const [boxSelect, setBoxSelect] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [nativeFullscreen, setNativeFullscreen] = useState(false)
   const [view, setView] = useState<View>('canvas')
   const [closed, setClosed] = useState<Partial<Record<Panel, boolean>>>({})
   const [dimensions, setDimensions] = useState({ library: 222, inspector: 292, analysis: 216 })
@@ -72,16 +98,51 @@ function Workspace() {
   const [notice, setNotice] = useState('')
   const [generation, setGeneration] = useState(0)
   const menu = useRef<HTMLDetailsElement>(null)
-  const device = selection?.type === 'device' ? project.devices.find(item => item.id === selection.id) : undefined
-  const edge = selection?.type === 'link' ? project.links.find(item => item.id === selection.id) : undefined
+  const selected = selection.filter(item => (item.type === 'device' ? project.devices : project.links).some(element => element.id === item.id))
+  const primary = selected.length === 1 ? selected[0] : undefined
+  const device = primary?.type === 'device' ? project.devices.find(item => item.id === primary.id) : undefined
+  const edge = primary?.type === 'link' ? project.links.find(item => item.id === primary.id) : undefined
   const active = ['실행 중', '일시정지'].includes(simulation.status)
+  const route = useMemo(() => planRoute(project), [project])
+  const plannedEdges = new Set(showRequest && route.ok ? route.hops.map(hop => hop.link.id) : [])
+  const traveledEdges = new Set(simulation.events.filter(event => event.kind === 'send' && event.edge).map(event => event.edge!))
+
+  useEffect(() => {
+    const sync = () => setNativeFullscreen(document.fullscreenElement === workspace.current)
+    const exit = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') setExpanded(false)
+    }
+    document.addEventListener('fullscreenchange', sync)
+    document.addEventListener('keydown', exit)
+    return () => {
+      document.removeEventListener('fullscreenchange', sync)
+      document.removeEventListener('keydown', exit)
+    }
+  }, [])
+
+  async function toggleFullscreen() {
+    if (nativeFullscreen) { await document.exitFullscreen(); return }
+    if (expanded) { setExpanded(false); return }
+    if (workspace.current?.requestFullscreen) {
+      try { await workspace.current.requestFullscreen(); return } catch { /* An embedded preview can restrict native fullscreen. */ }
+    }
+    setExpanded(true)
+  }
+
+  function fitRoute() {
+    if (!route.ok) return
+    setView('canvas')
+    const ids = [route.hops[0].from, ...route.hops.map(hop => hop.to)]
+    void flow.fitView({ nodes: ids.map(id => ({ id })), padding: '12%', maxZoom: 1, duration: 180 })
+  }
 
   function changeProject(next: Project) {
     update(() => next)
-    setSelection(undefined)
+    setSelection([])
     simulation.reset()
     setView('canvas')
     setConnecting(false)
+    setBoxSelect(false)
     setOrigin('')
     setNotice('')
     setGeneration(value => value + 1)
@@ -104,7 +165,7 @@ function Workspace() {
     const point = position ?? { x: (center?.x ?? 0) - nodeWidth / 2 + (project.devices.length % 3) * 18, y: (center?.y ?? 0) - nodeHeight / 2 + (project.devices.length % 4) * 18 }
     const next = makeDevice(model, kind, point.x, point.y)
     update(current => ({ ...current, devices: [...current.devices, next] }))
-    setSelection({ type: 'device', id: next.id })
+    setSelection([{ type: 'device', id: next.id }])
     setShowRequest(false)
     setView('canvas')
   }
@@ -112,22 +173,22 @@ function Workspace() {
   function connect(source: string, target: string) {
     if (project.links.length >= 800) { setNotice('연결은 800개까지 만들 수 있습니다.'); return }
     const existing = project.links.find(link => link.source === source && link.target === target)
-    if (existing) { setSelection({ type: 'link', id: existing.id }); return }
+    if (existing) { setSelection([{ type: 'link', id: existing.id }]); return }
     const link = makeLink(source, target)
     update(current => ({ ...current, links: [...current.links, link] }))
-    setSelection({ type: 'link', id: link.id })
+    setSelection([{ type: 'link', id: link.id }])
     setShowRequest(false)
   }
 
   function select(next?: Selection) {
     if (connecting && next?.type === 'device') {
-      if (!origin) { setOrigin(next.id); setSelection(next); return }
+      if (!origin) { setOrigin(next.id); setSelection([next]); return }
       if (origin !== next.id) connect(origin, next.id)
       setOrigin('')
       setConnecting(false)
       return
     }
-    setSelection(next)
+    setSelection(next ? [next] : [])
     if (next) {
       setShowRequest(false)
       setClosed(value => ({ ...value, inspector: false }))
@@ -136,19 +197,79 @@ function Workspace() {
 
   function remove(devices: string[], links: string[]) {
     const removed = new Set(devices)
-    update(current => ({ ...current,
-      devices: current.devices.filter(item => !removed.has(item.id)),
-      links: current.links.filter(item => !links.includes(item.id) && !removed.has(item.source) && !removed.has(item.target)),
-      request: { ...current.request, from: removed.has(current.request.from) ? '' : current.request.from, to: removed.has(current.request.to) ? '' : current.request.to },
-    }))
-    setSelection(undefined)
+    const removedLinks = new Set(links)
+    update(current => {
+      const devices = current.devices.filter(item => !removed.has(item.id))
+      const nextLinks = current.links.filter(item => !removedLinks.has(item.id) && !removed.has(item.source) && !removed.has(item.target))
+      if (devices.length === current.devices.length && nextLinks.length === current.links.length) return current
+      return {
+        ...current, devices, links: nextLinks,
+        request: { ...current.request, from: removed.has(current.request.from) ? '' : current.request.from, to: removed.has(current.request.to) ? '' : current.request.to },
+      }
+    })
+    setSelection([])
+  }
+
+  function deleteSelection() {
+    if (!selected.length) return
+    remove(selected.filter(item => item.type === 'device').map(item => item.id),
+      selected.filter(item => item.type === 'link').map(item => item.id))
+    canvas.current?.focus({ preventScroll: true })
+  }
+
+  function moveDevices(positions: ReadonlyMap<string, XYPosition>) {
+    update(current => {
+      let changed = false
+      const devices = current.devices.map(item => {
+        const point = positions.get(item.id)
+        if (!point) return item
+        const x = Math.max(-1_000_000, Math.min(1_000_000, point.x))
+        const y = Math.max(-1_000_000, Math.min(1_000_000, point.y))
+        if (item.x === x && item.y === y) return item
+        changed = true
+        return { ...item, x, y }
+      })
+      return changed ? { ...current, devices } : current
+    })
+  }
+
+  function onCanvasKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || (event.target as HTMLElement).closest('input, textarea, select, [contenteditable="true"]')) return
+    if (event.key === 'Escape') {
+      setSelection([])
+      setBoxSelect(false)
+      setConnecting(false)
+      setOrigin('')
+      return
+    }
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault()
+      event.stopPropagation()
+      deleteSelection()
+      return
+    }
+    const vectors: Record<string, XYPosition> = {
+      ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 },
+    }
+    if (!Object.hasOwn(vectors, event.key) || event.ctrlKey || event.metaKey) return
+    event.preventDefault()
+    event.stopPropagation()
+    const { x, y } = vectors[event.key]
+    const devices = project.devices.filter(item => selected.some(element => element.type === 'device' && element.id === item.id))
+    if (!devices.length || event.altKey) {
+      const viewport = flow.getViewport()
+      void flow.setViewport({ ...viewport, x: viewport.x - x * 64, y: viewport.y - y * 64 })
+      return
+    }
+    const step = event.shiftKey ? 30 : 10
+    moveDevices(new Map(devices.map(item => [item.id, { x: item.x + x * step, y: item.y + y * step }])))
   }
 
   function duplicate() {
     if (!device || project.devices.length >= 200) return
     const next = { ...device, id: crypto.randomUUID(), x: device.x + 34, y: device.y + 90, name: `${device.name.slice(0, 95)} 복제` }
     update(current => ({ ...current, devices: [...current.devices, next] }))
-    setSelection({ type: 'device', id: next.id })
+    setSelection([{ type: 'device', id: next.id }])
   }
 
   function editDevice(patch: Partial<Device>) {
@@ -181,7 +302,7 @@ function Workspace() {
     '--analysis-height': closed.analysis ? '0px' : `${dimensions.analysis}px`,
   } as CSSProperties
 
-  return <div className="studio" style={style} data-view={view}>
+  return <div className="studio" ref={workspace} style={style} data-view={view} data-expanded={expanded}>
     <header className="toolbar">
       <div className="brand"><span className="brand-symbol"><GraphIcon size={22} weight="bold" /></span><h1>Network<span> Studio</span></h1></div>
       <div className="project-tools">
@@ -239,24 +360,41 @@ function Workspace() {
       <main className="canvas-area">
         <div className="panel-heading canvas-heading">
           <GraphIcon size={16} /><h2>토폴로지</h2>
-          <span className="canvas-tab">설계</span>
+          <span className="canvas-tab">{selected.length ? `${selected.length}개 선택` : `${project.devices.length}개 장비`}</span>
           <div className="canvas-tools">
             {closed.library && <IconButton title="장비 라이브러리 열기" onClick={() => open('library')}><PackageIcon size={16} /></IconButton>}
             {closed.inspector && <IconButton title="속성 패널 열기" onClick={() => open('inspector')}><SlidersHorizontalIcon size={16} /></IconButton>}
             {closed.analysis && <IconButton title="분석 패널 열기" onClick={() => open('analysis')}><TerminalWindowIcon size={16} /></IconButton>}
-            <IconButton title="장비 연결 모드" pressed={connecting} onClick={() => { setConnecting(!connecting); setOrigin('') }}><LinkSimpleIcon size={17} /></IconButton>
+            <IconButton title="영역 선택 모드" pressed={boxSelect} onClick={() => {
+              setBoxSelect(!boxSelect)
+              setConnecting(false)
+              setOrigin('')
+              canvas.current?.focus({ preventScroll: true })
+            }}><SelectionIcon size={17} /></IconButton>
+            <DeleteSelectionButton disabled={!selected.length} onDelete={deleteSelection} />
+            <IconButton title="장비 연결 모드" pressed={connecting} onClick={() => { setConnecting(!connecting); setBoxSelect(false); setOrigin('') }}><LinkSimpleIcon size={17} /></IconButton>
             <IconButton title="격자 표시 전환" pressed={grid} onClick={() => setGrid(!grid)}><GridFourIcon size={16} /></IconButton>
             <IconButton title="미니맵 표시 전환" pressed={showMap} onClick={() => setShowMap(!showMap)}><MapTrifoldIcon size={16} /></IconButton>
             <IconButton title="화면 맞춤" onClick={() => { void flow.fitView({ padding: '7%', maxZoom: 1 }) }}><ArrowsOutSimpleIcon size={16} /></IconButton>
+            <IconButton title={expanded || nativeFullscreen ? '전체 화면 종료' : '전체 화면'} pressed={expanded || nativeFullscreen}
+              onClick={() => { void toggleFullscreen() }}>{expanded || nativeFullscreen ? <CornersInIcon size={17} /> : <CornersOutIcon size={17} />}</IconButton>
           </div>
         </div>
-        <div className="canvas-surface" ref={canvas}>
-          <Topology key={generation} project={project} selection={selection} pulse={simulation.pulse} pulseDuration={420 / simulation.speed} tapConnect={connecting} onSelect={select}
-            onAdd={add} onConnect={connect} onDelete={remove} showMap={showMap} grid={grid}
-            onMove={positions => update(current => ({ ...current, devices: current.devices.map(item => {
-              const point = positions.get(item.id)
-              return point ? { ...item, x: point.x, y: point.y } : item
-            }) }))} />
+        <div className="canvas-surface" ref={canvas} tabIndex={0} aria-label="캔버스 작업 영역"
+          onKeyDownCapture={onCanvasKey} onPointerDownCapture={event => {
+            if (!(event.target as HTMLElement).closest('button, input, select, textarea')) canvas.current?.focus({ preventScroll: true })
+          }}>
+          <Topology key={generation} project={project} selection={selected} boxSelect={boxSelect} plannedEdges={plannedEdges}
+            traveledEdges={traveledEdges} pulse={simulation.pulse} pulseDuration={420 / simulation.speed} tapConnect={connecting} onSelect={select}
+            onSelectionChange={(type, changes) => {
+              setSelection(current => applySelection(current, type, changes))
+              if (changes.some(change => change.selected)) {
+                setShowRequest(false)
+                setClosed(current => current.inspector ? { ...current, inspector: false } : current)
+              }
+            }}
+            onAdd={add} onConnect={connect} showMap={showMap} grid={grid} onMove={moveDevices} />
+          {boxSelect && <div className="canvas-hint" role="status">빈 공간에서 드래그해 여러 항목을 선택하세요.</div>}
           {connecting && <div className="canvas-hint" role="status">{origin ? '목적지 장비를 선택하세요.' : '출발 장비를 선택하세요.'}</div>}
           {!project.devices.length && !connecting && <div className="canvas-empty"><GraphIcon size={29} /><strong>아직 배치한 장비가 없습니다</strong><button onClick={() => open('library')}>장비 라이브러리 열기</button></div>}
           {(notice || issue) && <div className="notice" role="status"><WarningCircleIcon size={16} /><span>{notice || issue}</span>{notice && <IconButton title="알림 닫기" onClick={() => setNotice('')}><XIcon size={14} /></IconButton>}</div>}
@@ -269,9 +407,10 @@ function Workspace() {
           <button aria-pressed={showRequest} onClick={() => setShowRequest(true)}>요청</button>
         </div>
         <div className="inspector-body">
-          {showRequest ? <RequestEditor project={project} patch={patch => update(current => ({ ...current, request: { ...current.request, ...patch } }))} /> :
+          {showRequest ? <RequestEditor project={project} route={route} events={simulation.events} onFocusRoute={fitRoute} patch={patch => update(current => ({ ...current, request: { ...current.request, ...patch } }))} /> :
             device ? <DeviceInspector key={device.id} device={device} devices={project.devices} update={editDevice} duplicate={duplicate} remove={() => remove([device.id], [])} /> :
               edge ? <LinkInspector link={edge} devices={project.devices} update={editLink} remove={() => remove([], [edge.id])} /> :
+                selected.length > 1 ? <section className="form-section"><h3>{selected.length}개 항목 선택됨</h3><button onClick={deleteSelection}>선택한 항목 모두 삭제</button></section> :
                 <p className="analysis-empty">캔버스에서 장비 또는 연결을 선택하세요.</p>}
         </div>
         <ResizeHandle axis="x" reverse title="속성 패널 너비" value={dimensions.inspector} min={240} max={420} onChange={inspector => setDimensions(value => ({ ...value, inspector }))} />

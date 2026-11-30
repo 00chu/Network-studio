@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { exampleProject, parseProject } from './project'
 import { Simulation } from './simulation'
+import { planRoute } from './routing'
 
 function execute(project = exampleProject()) {
   const engine = new Simulation(project)
@@ -50,8 +51,40 @@ describe('logical simulation', () => {
     expect(engine.events.at(-1)?.kind).toBe('timeout')
   })
 
+  it('delivers to a distant destination without a manual forwarding rule', () => {
+    const project = exampleProject()
+    project.request.to = 'app'
+    project.devices[1].rules = []
+    expect(planRoute(project)).toMatchObject({ ok: true, hops: [{ from: 'client', to: 'proxy' }, { from: 'proxy', to: 'app' }] })
+    const engine = execute(project)
+    expect(engine.events.filter(event => event.kind === 'send').map(event => [event.from, event.to]))
+      .toEqual([['client', 'proxy'], ['proxy', 'app'], ['app', 'proxy'], ['proxy', 'client']])
+    expect(engine.events.at(-1)?.body).toContain('healthy')
+  })
+
+  it.each(['reversed', 'physical', 'disabled'] as const)('excludes %s transit links', (reason) => {
+    const project = exampleProject()
+    project.request.to = 'app'
+    const transit = project.links[1]
+    if (reason === 'reversed') transit.direction = 'reverse'
+    if (reason === 'physical') transit.type = 'physical'
+    if (reason === 'disabled') transit.enabled = false
+    expect(planRoute(project).ok).toBe(false)
+    expect(execute(project).events.map(event => event.kind)).toEqual(['error'])
+  })
+
+  it('does not claim a distant destination was reached when a gateway drops the request', () => {
+    const project = exampleProject()
+    project.request.to = 'app'
+    project.devices[1].rules = [{ id: 'drop', enabled: true, path: '', equals: '', action: 'drop', value: 'Denied' }]
+    const engine = execute(project)
+    expect(engine.events.some(event => event.kind === 'receive' && event.to === 'app')).toBe(false)
+    expect(engine.events.at(-1)?.kind).toBe('timeout')
+  })
+
   it('bounds forwarding cycles', () => {
     const project = exampleProject()
+    project.request.to = 'proxy'
     project.links[0].direction = 'both'
     project.links[0].pattern = 'one-way'
     project.devices[0].rules = [{ id: 'r1', enabled: true, path: '', equals: '', action: 'forward', value: 'proxy' }]
