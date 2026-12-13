@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react'
+import { useMemo, useState } from 'react'
 import type { CSSProperties, DragEvent } from 'react'
 import {
   Background, BaseEdge, Controls, Handle, MiniMap, Position, ReactFlow, MarkerType, SelectionMode, BackgroundVariant, getBezierPath,
@@ -84,34 +84,42 @@ type Props = {
 
 export function Topology({ project, selection, connectionEndpoints, boxSelect, plannedEdges, traveledEdges, pulse, pulseDuration, tapConnect, onSelect, onSelectionChange, onConnect, onMove, onAdd, showMap, grid }: Props) {
   const flow = useReactFlow<StudioNode, StudioEdge>()
-  const positions = useRef(new Map<string, XYPosition>())
+  const [positions, setPositions] = useState<ReadonlyMap<string, XYPosition>>(() => new Map())
   const devices = useMemo(() => new Map(project.devices.map(device => [device.id, device])), [project.devices])
-  const selectedDevices = new Set(selection.filter(item => item.type === 'device').map(item => item.id))
-  const selectedLinks = new Set(selection.filter(item => item.type === 'link').map(item => item.id))
-  const nodes: StudioNode[] = project.devices.map(device => ({
-    id: device.id, type: 'device', data: {
-      ...device,
-      endpoint: connectionEndpoints?.source === device.id ? 'source' : connectionEndpoints?.target === device.id ? 'target' : undefined,
-    }, position: positions.current.get(device.id) ?? { x: device.x, y: device.y },
-    selected: selectedDevices.has(device.id),
-    width: nodeWidth, height: nodeHeight, ariaLabel: device.name,
-  }))
-  const edges: StudioEdge[] = project.links.map(link => {
-    const vertical = verticalLink(devices.get(link.source)!, devices.get(link.target)!)
-    const selected = selectedLinks.has(link.id)
-    const planned = plannedEdges.has(link.id)
-    const traveled = traveledEdges.has(link.id)
-    const color = selected || traveled ? '#bdeb75' : planned ? '#78bdff' : link.enabled ? '#69736b' : '#444444'
-    const marker = { type: MarkerType.ArrowClosed, color, width: 17, height: 17, orient: 'auto-start-reverse' }
-    return { id: link.id, type: 'signal', source: link.source, target: link.target,
-      sourceHandle: vertical ? 'bottom' : null, targetHandle: vertical ? 'top' : null,
-      label: link.name || (link.type === 'physical' ? '물리 연결' : link.protocol), selected,
-      markerStart: link.type === 'logical' && link.direction !== 'forward' ? marker : undefined,
-      markerEnd: link.type === 'logical' && link.direction !== 'reverse' ? marker : undefined,
-      data: { pulse: pulse?.edge === link.id ? pulse : undefined, duration: pulseDuration },
-      style: { stroke: color, strokeWidth: selected || traveled ? 2.5 : planned ? 2 : 1.5, strokeDasharray: (planned && !traveled) || link.type === 'physical' || !link.enabled ? '5 5' : undefined },
-    }
-  })
+  const { nodes, edges } = useMemo(() => {
+    const selectedDevices = new Set(selection.filter(item => item.type === 'device').map(item => item.id))
+    const selectedLinks = new Set(selection.filter(item => item.type === 'link').map(item => item.id))
+    const nodes: StudioNode[] = project.devices.map(device => ({
+      id: device.id, type: 'device', data: {
+        ...device,
+        endpoint: connectionEndpoints?.source === device.id ? 'source' : connectionEndpoints?.target === device.id ? 'target' : undefined,
+      }, position: { x: device.x, y: device.y },
+      selected: selectedDevices.has(device.id),
+      width: nodeWidth, height: nodeHeight, ariaLabel: device.name,
+    }))
+    const edges: StudioEdge[] = project.links.map(link => {
+      const vertical = verticalLink(devices.get(link.source)!, devices.get(link.target)!)
+      const selected = selectedLinks.has(link.id)
+      const planned = plannedEdges.has(link.id)
+      const traveled = traveledEdges.has(link.id)
+      const color = selected || traveled ? '#bdeb75' : planned ? '#78bdff' : link.enabled ? '#69736b' : '#444444'
+      const marker = { type: MarkerType.ArrowClosed, color, width: 17, height: 17, orient: 'auto-start-reverse' }
+      return { id: link.id, type: 'signal', source: link.source, target: link.target,
+        sourceHandle: vertical ? 'bottom' : null, targetHandle: vertical ? 'top' : null,
+        label: link.name || (link.type === 'physical' ? '물리 연결' : link.protocol), selected,
+        markerStart: link.type === 'logical' && link.direction !== 'forward' ? marker : undefined,
+        markerEnd: link.type === 'logical' && link.direction !== 'reverse' ? marker : undefined,
+        data: { pulse: pulse?.edge === link.id ? pulse : undefined, duration: pulseDuration },
+        style: { stroke: color, strokeWidth: selected || traveled ? 2.5 : planned ? 2 : 1.5, strokeDasharray: (planned && !traveled) || link.type === 'physical' || !link.enabled ? '5 5' : undefined },
+      }
+    })
+    return { nodes, edges }
+  }, [project, devices, selection, connectionEndpoints, plannedEdges, traveledEdges, pulse, pulseDuration])
+
+  const displayNodes = positions.size ? nodes.map(node => {
+    const position = positions.get(node.id)
+    return position ? { ...node, position, dragging: true } : node
+  }) : nodes
 
   function connect(connection: Connection) {
     if (connection.source !== connection.target) onConnect(connection.source, connection.target)
@@ -125,15 +133,15 @@ export function Topology({ project, selection, connectionEndpoints, boxSelect, p
   }
 
   function commitDrag(dragged: StudioNode[]) {
-    const finalPositions = new Map(positions.current)
+    const finalPositions = new Map(positions)
     for (const node of dragged) finalPositions.set(node.id, node.position)
-    positions.current.clear()
+    setPositions(new Map())
     if (finalPositions.size) onMove(finalPositions)
   }
 
-  return <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+  return <ReactFlow nodes={displayNodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
     fitView fitViewOptions={{ padding: '7%', maxZoom: 1 }} minZoom={0.18} maxZoom={2}
-    nodesConnectable={!tapConnect} connectOnClick={false}
+    nodeDragThreshold={0} nodesConnectable={!tapConnect} connectOnClick={false}
     deleteKeyCode={null} selectionOnDrag={boxSelect} selectionMode={SelectionMode.Partial}
     panOnDrag={!boxSelect} multiSelectionKeyCode={['Control', 'Meta']}
     onConnect={connect} onNodeClick={(_event, node) => { if (tapConnect) onSelect({ type: 'device', id: node.id }) }}
@@ -141,9 +149,11 @@ export function Topology({ project, selection, connectionEndpoints, boxSelect, p
     onNodesChange={changes => {
       const selectionChanges = [...changes].filter(change => change.type === 'select')
       if (selectionChanges.length && !tapConnect) onSelectionChange('device', selectionChanges)
+      const moved = new Map<string, XYPosition>()
       for (const change of changes) {
-        if (change.type === 'position' && change.position && change.dragging) positions.current.set(change.id, change.position)
+        if (change.type === 'position' && change.position && change.dragging) moved.set(change.id, change.position)
       }
+      if (moved.size) setPositions(previous => new Map([...previous, ...moved]))
     }}
     onEdgesChange={changes => {
       const selectionChanges = [...changes].filter(change => change.type === 'select')
